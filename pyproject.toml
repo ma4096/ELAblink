@@ -1,0 +1,21 @@
+[build-system]
+requires = ["setuptools", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "elablink"
+version = "0.1.0"
+dependencies = [
+	"numpy", # 1.26.4
+	"opencv-python", # 4.11.0.86
+    "scikit-learn",
+    "scipy",
+    "mediapipe",
+    "matplotlib",
+
+]
+
+[tool.setuptools.packages.find]
+where = ["elablink"]
+include = ["*"]
+#namespaces = true

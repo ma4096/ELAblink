@@ -1,0 +1,8 @@
+elablink/models/face_landmarker_v2_with_blendshapes.task
+elablink/datasets/
+**/benchmarks/*
+**/output/*
+**/__pycache__/
+**/*.egg-info/
+**/figures/*
+**/*.tplog
