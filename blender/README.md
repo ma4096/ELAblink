@@ -1,3 +1,8 @@
 # Methods for creating the synthetic dataset
 
-Path to venv_bpy: `"/home/ma4096/Documents/TUHH_Cloud/Fachpraktikum/02 3D dataset of humans in vehicles/venv_bpy/bin/activate"`
+Installation (`bpy` is only compatible with python 3.11, you need to somehow get that first):
+```
+cd blender
+python -m venv bpy_venv && source bpy_venv/bin/activate
+pip install -r requirements.txt
+```

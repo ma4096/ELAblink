@@ -15,11 +15,13 @@ import matplotlib.pyplot as plt
 import cv2
 import scipy.signal as sps
 from scipy.spatial.transform import Rotation
+from scipy.ndimage import gaussian_filter1d
 #import scikit
 
 import pickle
 import argparse
 import glob
+import json
 
 from trackparams import TrackParams
 from utils_external.vanilla import LoopStats, update_ui
@@ -29,23 +31,25 @@ from utils_external.cv import plot_lines
 try:
     from .utils.MP_util import * # utilities for drawing, copied from the official tutorial (LINK) and a lot of other functions
     from .utils.DMD import Openlabel
-    from .utils.utils import to_time_series, metrics_fpr
-    from .Blink import Blink
-    from .BlinkKNN import BlinkDetector
+    from .utils.utils import to_time_series, metrics_fpr, avg_sigmoid
+    from .Blink2 import Blink
+    from .BlinkKNN import BlinkDetector, StepBlinkDetector
 except:
     from utils.MP_util import *
     from utils.DMD import Openlabel
-    from utils.utils import to_time_series, metrics_fpr
-    from Blink import Blink
-    from BlinkKNN import BlinkDetector
+    from utils.utils import to_time_series, metrics_fpr, avg_sigmoid
+    from Blink2 import Blink
+    from BlinkKNN import BlinkDetector, StepBlinkDetector
 
 class ELAblink:
     """ This is the official full implementation of ELAblink """
 
+    version = "0.1"
+
     def __init__(self, mediapipe_model_path=None, blink_model_path=None, correction_model_path=None):
         self.dir = os.path.dirname(os.path.realpath(__file__))
 
-        self.DEFAULT_ELA = 85
+        self.DEFAULT_ELA = np.nan # nan values get linearly interpolated when filtering / preparing for further use
         self.DEFAULT_MLA = 5
         self.DEFAULT_EL_to_fh = 70
         self.seq_length = 8
@@ -58,7 +62,7 @@ class ELAblink:
         if blink_model_path in [None, ""]:
             blink_model_path = os.path.join(self.dir, "models/blink_svm_model.pkl")
         if correction_model_path in [None, ""]:
-            correction_model_path = os.path.join(self.dir, "models/correctionKNR.pkl")
+            correction_model_path = os.path.join(self.dir, "models/correctionLR.pkl")
             #print(correction_model_path)    
 
         with open(blink_model_path, "rb") as f:
@@ -68,41 +72,99 @@ class ELAblink:
         with open(correction_model_path, "rb") as f:
             self.correction_model = pickle.load(f)
 
-        print(self.correction_model)
+        #print(self.correction_model)
 
         # init of the mediapipe detector
-        base_options = python.BaseOptions(model_asset_path=mediapipe_model_path)
-        options = vision.FaceLandmarkerOptions(base_options=base_options, output_face_blendshapes=True, output_facial_transformation_matrixes=True, num_faces=1)
+        base_options = python.BaseOptions(
+                model_asset_path=mediapipe_model_path,
+                delegate=python.BaseOptions.Delegate.CPU, # GPU
+
+                )
+        options = vision.FaceLandmarkerOptions(
+                base_options=base_options,
+                output_face_blendshapes=False,
+                output_facial_transformation_matrixes=True,
+                num_faces=1)
         self.mp_detector = vision.FaceLandmarker.create_from_options(options)
 
-    def post_process(self, indict):
-        """ Get blinks and blink metrics based on video inference results """
-        bd = BlinkDetector(indict["ELA_corrected_filtered"], indict["FPS"])
+        #print("DETECT VARNAMES:", self.mp_detector.detect.__code__.co_varnames)
+        #print("DETECT DOC:", self.mp_detector.detect.__doc__)
+        #print("OPT VARNAMES:", vision.FaceLandmarkerOptions.__code__.co_varnames)
+        #print("OPT DOC:", vision.FaceLandmarkerOptions.__doc__)
 
+        print("\nELAblink v" + self.version + " initiated.\n")
+
+    def post_process(self, indict, ax=None, show=True, typ="step"):
+        """ Get blinks and blink metrics based on video inference results 
         
+        :param optional|str typ: select if the blinks should be detected by a single k-Means ("single") or step wise (multiple k-Means with shifting windows, "step").
+        """
+        if ax == None:
+            fig, axes = plt.subplots(2,1, sharex=True)
 
-        bd.classify_dif_peaks()
-        bd.get_blinks()
-        windows = bd.get_windows()
+        if not show:
+            axes=[None, None]
+            fig = None
+            plt.close()
 
+        if typ == "single":
+            print(indict.keys())
+            bd = BlinkDetector(indict["ELA_corrected_filtered"], indict["fps"])
+
+
+            bd.classify_dif_peaks(ax=ax)
+            bd.get_blinks(ax=None)
+            windows = bd.get_windows(ax=None)
+        
+        elif typ == "step":
+            include = int(indict["fps"]*120)
+            step = int(indict["fps"]*90)
+            sbd = StepBlinkDetector(step, include, fps=indict["fps"], ela=indict["ELA_corrected_filtered"])
+
+            sbd.bulk_check_blinks(axes=axes)
+            windows = sbd.merge_windows(overlap="last").to_dict("records")
+
+        windows_rdict = []
+        #windows = [] # debug: disable the loop
+        last_window = {"max_start": 0}
+        for window in windows:
+            if len(window["window"]) == 0:
+                print("Empty blink window found:", window)
+                continue
+            bl = Blink(window["window"], indict["fps"], window["closing"], window["opening"], window["max_start"], prev_blink_frame=last_window["max_start"], perclos=window["perclos"])
+
+            last_window = window.copy()
+            windows_rdict.append(bl.find_times(ax=None) | {"fps": indict["fps"]})
+
+        #plt.legend()
+        if show:
+            fig.set_size_inches(4,8)
+            plt.show()
+
+        return windows_rdict
 
     def infer_video(self, cap, config={
-        "filter": lambda sig: sps.savgol_filter(sig, 15, 4),
+        "filter": lambda sig: gaussian_filter1d(sig, sigma=1),#sps.savgol_filter(sig, 15, 4),
         "show": False,
         "train_mode": False,
         "checkpoint_mode": False,
         "offline_mode": False,
-        "end_after": -1
+        "end_after": -1,
+        "video_savepath": None
     }):
-        """ Refactor of infer_video(_old) for more precise code """
-        # 1. get metadata
+        """ Refactor of infer_video_old for more precise code """
+        # 1. get/setup metadata
         file = cap
         if type(cap) == str or type(cap) == int: # file or 0 for camera
             cap = int(cap) if cap == "0" else cap
             cap = cv2.VideoCapture(cap)
 
         fps = cap.get(cv2.CAP_PROP_FPS)
-        total_frames = cap.get(cv2.CAP_PROP_FRAME_COUNT) if config["end_after"] != -1 else config["end_after"]
+        total_frames = cap.get(cv2.CAP_PROP_FRAME_COUNT) if config["end_after"] == -1 else config["end_after"]
+
+        if config["filter"] == "auto":
+            # adapt the filter according to the framerate: at higher fps/temporal resolution, we want to use more datapoints.
+            config["filter"] = lambda sig: gaussian_filter1d(sig, sigma=fps/30)
 
         if config["checkpoint_mode"]:
             return total_frames
@@ -114,25 +176,37 @@ class ELAblink:
             "ELA_mixed": None,
             "ELA_corrected": None,
             "facial_angles": None,
-            "detection_results": None,
+            "detection_result": None,
             "blink": False,
-            "ELA_corrected_filtered": None
+            "ELA_corrected_filtered": None,
+            "face_width": None, # difference in 2D coordinates of the outermost landmarks
         }
-        #video_data = pd.DataFrame(columns=frame_data.keys())
         video_data = []
+
+        if config["video_savepath"] != None:
+            width = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
+            height = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
+
+            fourcc = cv2.VideoWriter_fourcc(*'MP4V')
+            video_out = cv2.VideoWriter(config["video_savepath"], fourcc, fps, (width, height))
 
         # 3. setup main loop
         LS = LoopStats(total=total_frames, timewave=True) if total_frames != -1 else LoopStats()
         if type(file) == int: # webcam
             LS = LoopStats()
         frame_number = 0
+
+        shape = 0
         print("Entering main loop...")
         while frame_number != total_frames:
+            # for UTA RLDD 0-41, this does not hold? frame_number never reaches total_frames.
 
             # 3.1 get image
             ret, frame = cap.read()
             if not ret:
                 break
+
+            shape = frame.shape[:2]
 
             # 3.2 setup this loops output
             data = frame_data.copy()
@@ -156,176 +230,91 @@ class ELAblink:
                 frame = self.annotate_frame(frame, video_data)
                 cv2.imshow("Video", frame)
 
+                if config["video_savepath"] != None:
+                    video_out.write(frame)
+
                 if cv2.waitKey(25) & 0xFF == ord("q"):
                     break
 
             #print(frame_number, video_data.shape[0], df.shape[0], df)
-            frame_number += 1
+            frame_number += 1   
 
-        # 4. apply the filter to the corrected ELA data
+
+        if config["video_savepath"] != None:
+            video_out.release()
+        cap.release()
+        cv2.destroyAllWindows()
+
         video_data_df = pd.DataFrame(video_data)
 
+        # 4. unify data: replace nan (non-detections) with linear interpolations
+        # TODO: refactor this into method or mapping on the df?
+        y = video_data_df["ELA_mixed"].to_numpy()
+        nans = np.isnan(y)
+        # add a row to track detections
+        video_data_df["not_detected"] = nans.copy()
+        # get the detection ratio as a measure of how much many frames had detections
+        detection_ratio = 1 - len(nans[nans])/video_data_df.shape[0]
+        if nans.any():
+            # recalculate all ELA_corrected values by linearly interpolating
+            x = lambda z: z.nonzero()[0]
+            y[nans] = np.interp(x(nans), x(~nans), y[~nans])
+            #print(y)
+            video_data_df["ELA_mixed"] = y
+
+            # perform the same interpolation on the facial angles.
+            # they first need to be extracted from the df, interpolated and repackaged
+            # reuses x from above
+            angles = np.array(video_data_df["facial_angles"].values.tolist())
+            for angle in range(3): # iterate over columns
+                y = angles[:,angle]
+                nans = np.isnan(y)
+                y[nans] = np.interp(x(nans), x(~nans), y[~nans])
+                angles[:,angle] = y
+            video_data_df["facial_angles"] = angles.tolist()
+
+            # also for face width
+            y = video_data_df["face_width"].to_numpy()
+            nans = np.isnan(y)
+            y[nans] = np.interp(x(nans), x(~nans), y[~nans])
+            #print(y)
+            video_data_df["face_width"] = y
+
+        print("\nDETECTION RATIO:", detection_ratio)
+
+        # 5. perform correction of data CURRENTLY DISABLED
+        # see paper/benchmarks/error_correction.ipynb
+        """X0 = np.vstack((video_data_df["ELA_mixed"].to_numpy(), np.array(video_data_df["facial_angles"].to_list()).T, video_data_df["face_width"].to_numpy())).T
+        print(X0.dtype)
+        X = np.hstack((X0, X0**2, X0**3, X0**4))
+        coef = [ 
+            2.65108988e+00, 9.37272789e+00, 1.82608762e+00,-1.89553780e+01,
+            1.60200763e+05,-1.28499718e-01, 7.41528819e+02, 7.51899348e+02,
+            1.42832526e+02,-2.67304241e+05, 2.82029348e-03,-6.72646659e+00,
+            -3.32279118e+01, 3.49528873e+02, 2.00283362e+05, -1.82906145e-05,
+            1.12936915e+02, 9.19857484e+01,-2.74500982e+03, -5.62602998e+04]
+        
+
+
+        video_data_df["ELA_corrected"] = list(X @ np.array(coef).T - 36924)"""
+        #video_data_df["ELA_corrected"][video_data_df["ELA_corrected"] < 0] = 0
+        video_data_df["ELA_corrected"] = video_data_df["ELA_mixed"]
+
+        # 6. apply the filter to the corrected ELA data
         video_data_df["ELA_corrected_filtered"] = list(config["filter"](video_data_df["ELA_corrected"]))
 
-        #print("") # add a newline
-        return video_data_df.to_dict(orient="list") | {"fps": fps, "total_frames": total_frames}
-        #return video_data.to_dict(orient="list") | {"fps": fps, "total_frames": total_frames}
+        # 7. build the output dictionary with meta data
+        rdict = video_data_df.to_dict(orient="list") | {"fps": fps, "total_frames": total_frames, "image_size": shape, "detection_ratio": detection_ratio}
+   
+        print("") # add a newline
+        return rdict
 
+    # Frame processing
+    def process_frame(self, frame, corners=False):
+        # get the frame size, needed for conversion of landmark coordinates
+        h, w, _ = frame.shape
+        fs = [h,w]
 
-    def infer_video_old(self, cap, show=False, train_mode=False, checkpoint_mode=False, end_after=-1):
-        """ Do the full inference on a video/cv2.VideoCapture object (camera) """
-        #%% Video inference
-        file = cap
-        if type(cap) == str or type(cap) == int: # file or 0 for camera
-            cap = cv2.VideoCapture(cap)
-        
-        fps = cap.get(cv2.CAP_PROP_FPS)
-        print("FPS:", fps)
-        
-        total_frames = cap.get(cv2.CAP_PROP_FRAME_COUNT)
-        if end_after != -1:
-            total_frames = end_after
-        print("total frames:", total_frames)
-
-        if checkpoint_mode:
-            return total_frames
-
-        ELAs_left, ELAs_right, ELAs_mixed, ELAs_corrected = [], [], [], []
-        EL_to_fh_left, EL_to_fh_right, EL_to_fh_mixed = [], [], []
-        blinks = []
-        EL_to_fh_lower = []
-        facial_angles = []
-
-        window = 10
-        last_blink_window = [-10000] # tracker of the blink event window ()
-        active_blink = False
-        blinks_local_times = [] # array to track the x-axis of each blink
-        blinks_adapted_curves = []
-        t_closing, t_closed, t_opening, t_ends, t_detection = [], [], [], [0], []
-
-        print(total_frames)
-        LS = LoopStats(total=total_frames, timewave=True) if total_frames != -1 else LoopStats()
-        frame_number = 0
-        while frame_number != end_after:
-            ret, frame = cap.read()
-            if not ret: 
-                #print(f"File {file} finished.")
-                break
-            frame_number += 1
-
-            ELA_left, ELA_right, rdict = self.process_frame(frame)
-
-
-            ELAs_left.append(ELA_left)
-            ELAs_right.append(ELA_right)
-            ELAs_mixed.append((ELA_left+ELA_right)/2)
-            ELAs_corrected.append(rdict["ELA_corrected"])
-
-            EL_to_fh_mixed.append(rdict["EL_to_fh_mixed"])
-            EL_to_fh_lower.append(rdict["EL_to_fh_lower"])
-
-            facial_angles.append(rdict["facial_angles"])
-
-            if train_mode:
-                LS.loop_update_stats()
-                continue
-            # everything after here only happens when not "train":
-
-
-            #%% Determine blink state
-            blink = 0
-            if len(blinks) > max(self.seq_length, 13):
-
-                ELAs_mixed_sg = sps.savgol_filter(ELAs_mixed[-min(100,len(ELAs_mixed)):], 13, 5)
-                EL_mixed_sg = sps.savgol_filter(EL_to_fh_mixed[-min(100,len(EL_to_fh_mixed)):], 13, 5)
-                EL_lower_sg  = sps.savgol_filter(EL_to_fh_mixed[-min(100,len(EL_to_fh_lower)):], 13, 5)
-                
-                #X = np.array(list(ELAs_mixed_sg)[-self.seq_length:] + list(EL_mixed_sg[-self.seq_length:]) + list(EL_lower_sg[-self.seq_length:]))
-                #X = np.array(list(ELAs_mixed_sg)[-self.seq_length:])/max(ELAs_mixed_sg)
-                X = np.array(ELAs_corrected)[-self.seq_length:]
-
-                blink = int(self.blink_model.predict([X])[0])
-                
-                #update_ui(str(ELAs_mixed[-self.seq_length:]))
-            blinks.append(blink)
-
-            # check if a blink event is over
-            # if true, start tracker of window frames
-            if len(blinks) > 2*window:
-                if not bool(blinks[-1]) and bool(blinks[-2]):
-                    # event is over
-                    active_blink = False
-                elif bool(blinks[-1]) and not bool(blinks[-2]):
-                    # event starts
-                    active_blink = True
-                    if frame_number-1-window > last_blink_window[-1]:
-                        # this is a new event, else it is just a continuation of the old
-                        t_detection.append((last_blink_window[-1]-last_blink_window[0])/fps)
-                        last_blink_window = []
-                        #t_ends.append((frame_number-1)/fps)
-
-            if active_blink:
-                last_blink_window.append(frame_number-1)
-            else: # test, if the old event is exactly windows frames ago
-                if frame_number-1-window == last_blink_window[-1]:
-                    ar = ELAs_mixed[last_blink_window[0]-window:last_blink_window[-1]+window]
-                    #print(ar)
-                    bl = Blink(ar, fps, window=window)
-                    if not bl.reject:
-                        blinks_local_times.append(bl.get_centered_times())
-                        blinks_adapted_curves.append(bl.elas)
-                        tcg, tcd, top = bl.find_times()
-                        #print("Last blink timings:", tcg, tcd, top)
-                        t_closing.append(tcg)
-                        t_closed.append(tcd)
-                        t_opening.append(top)
-
-                        t_ends.append((frame_number-1)/fps)
-                    else:
-                        #print("Blink was rejected")
-                        pass
-            #%% End of old blink detection
-
-            if not show:
-                LS.loop_update_stats()
-            #update_ui(f"Blink: {blink}, left: {ELA_left:.2f}, right: {ELA_right:.2f}")
-
-            if show:
-                frame = self.annotate_frame(frame, ELAs_left, ELAs_right, ELAs_corrected, blinks, rdict["detection_result"])
-                cv2.imshow("Video", frame)
-
-                if cv2.waitKey(25) & 0xFF == ord("q"):
-                    break
-
-        if show and False: # currently deactivated
-            print(f"Plotting a total of {len(blinks_adapted_curves)} blinking events...")
-            for x,y in zip(blinks_local_times, blinks_adapted_curves):
-                plt.plot(x,y)
-            plt.show()
-
-        # in the loop, only calc for the last 100 datapoints. But for return, get all datapoints.
-        ELAs_mixed_sg_full = sps.savgol_filter(ELAs_mixed, 13, 7)
-        rdict = {
-            "blink_local_times": blinks_local_times,
-            "blinks_adapted_curves": blinks_adapted_curves,
-            "t_closed": t_closed,
-            "t_closing": t_closing,
-            "t_opening": t_opening,
-            "t_ete": np.diff(t_ends), # not currently implemented: end-to-end
-            "t_detection": t_detection,
-            "len": len(t_closed),
-            "sg_filtered": ELAs_mixed_sg_full,
-            "fh_sg_filtered": sps.savgol_filter(EL_to_fh_mixed, 13, 7),
-            "fh2_sg_filtered": sps.savgol_filter(EL_to_fh_mixed, 13, 7),
-            "facial_angles": facial_angles,
-            "FPS": fps,
-            "ELAs_corrected": ELAs_corrected
-        }
-        #return ELAs_mixed_sg_full, blinks, rdict
-        return ELAs_mixed, blinks, rdict
-
-    #%% Frame processing
-    def process_frame(self, frame):
         image = mp.Image(image_format=mp.ImageFormat.SRGB, data=frame)
         detection_result = self.mp_detector.detect(image)
 
@@ -335,11 +324,25 @@ class ELAblink:
             facial_rotation_matrix = detection_result.facial_transformation_matrixes[0][0:3, 0:3]
             facial_angles = Rotation.from_matrix(facial_rotation_matrix).as_euler("xyz")
 
+            #print(facial_angles)
+
+            # get the width of the face to pass to the 
+            face_width = get_face_width(detection_result, fs)
+
             # configured for mediapipe
-            left_upper, left_lower = get_xyz(detection_result, MP_Face_Landmarks.LEFT_UPPER_EYE_LID), get_xyz(detection_result, MP_Face_Landmarks.LEFT_LOWER_EYE_LID)
-            right_upper, right_lower = get_xyz(detection_result, MP_Face_Landmarks.RIGHT_UPPER_EYE_LID), get_xyz(detection_result, MP_Face_Landmarks.RIGHT_LOWER_EYE_LID)
+            if not corners:
+                left_upper = get_xyz(detection_result, MP_Face_Landmarks.LEFT_UPPER_EYE_LID, fs, face_width=face_width)
+                left_lower = get_xyz(detection_result, MP_Face_Landmarks.LEFT_LOWER_EYE_LID, fs, face_width=face_width)
+                right_upper = get_xyz(detection_result, MP_Face_Landmarks.RIGHT_UPPER_EYE_LID, fs, face_width=face_width)
+                right_lower = get_xyz(detection_result, MP_Face_Landmarks.RIGHT_LOWER_EYE_LID, fs, face_width=face_width)
+            else:
+                left_upper = get_xyz(detection_result, MP_Face_Landmarks.LEFT_UPPER_EYE_LID_WITH_CORNERS, fs, face_width=face_width)
+                left_lower = get_xyz(detection_result, MP_Face_Landmarks.LEFT_LOWER_EYE_LID_WITH_CORNERS, fs, face_width=face_width)
+                right_upper = get_xyz(detection_result, MP_Face_Landmarks.RIGHT_UPPER_EYE_LID_WITH_CORNERS, fs, face_width=face_width)
+                right_lower = get_xyz(detection_result, MP_Face_Landmarks.RIGHT_LOWER_EYE_LID_WITH_CORNERS, fs, face_width=face_width)
 
             # get ELA
+            #print(left_upper)
             ELA_left, ELA_right = self.get_both_ELA(left_upper, left_lower, right_upper, right_lower)
 
             #forehead = get_xyz(detection_result, MP_Face_Landmarks.FOREHEAD)
@@ -350,50 +353,56 @@ class ELAblink:
             ELA_left, ELA_right = self.DEFAULT_ELA, self.DEFAULT_ELA
             #EL_to_fh_left, EL_to_fh_right = self.DEFAULT_EL_to_fh, self.DEFAULT_EL_to_fh
             #EL_to_fh_lower = 90
-            facial_angles = np.array([0, 0, 0])
+            facial_angles = np.array([np.nan, np.nan, np.nan])
+            face_width = np.nan
         
-        # get the corrected ELA (see paper/error_correction)
-        ELA_mixed = (ELA_left + ELA_right)/2
-        ELA_corrected = self.correction_model.predict([[ELA_mixed, *facial_angles.tolist()]])[0]
-
-        #print(ELA_corrected)
+        # mix the left and right ELA: sigmoid weights based on horizontal angle of the face (index 1)
+        ELA_mixed = avg_sigmoid(ELA_left, ELA_right, facial_angles[1], w=15)
+        #ELA_mixed = (ELA_left + ELA_right)/2
         
+        X_row = np.array([ELA_mixed, *facial_angles.tolist()])
+        if np.isnan(X_row).any() or True: # currently disable real correction
+            ELA_corrected = np.nan
+        else: # currently disabled
+            ELA_corrected = self.correction_model.predict([X_row])[0]
+        
+        #print(ELA_mixed, ELA_corrected)
         rdict = {
             "detection_result": detection_result,
             "ELA_left": ELA_left,
             "ELA_right": ELA_right,
-            "ELA_mixed": ELA_mixed,
-            #"EL_to_fh_left": EL_to_fh_left,
-            #"EL_to_fh_right": EL_to_fh_right,
-            #"EL_to_fh_mixed": ELA_mixed,
-            #"EL_to_fh_lower": EL_to_fh_lower,
+            "ELA_mixed": ELA_mixed, # this is ELA_raw
             "facial_angles": facial_angles.tolist(), # for serializing to json
-            "ELA_corrected": ELA_corrected
+            "ELA_corrected": ELA_corrected,
+            "X_row": X_row,
+            "face_width": face_width
         }
         return rdict
         #return ELA_left, ELA_right, rdict
 
     def get_3D_plane(self, coords, ax=None, noplot=True, reverse=False):
         """ Find the plane best fitting the landmarks in 3D. Pass a list of landmarks x,y,z coordinates (from get_xyz)"""
-        mean = np.mean(coords, axis=0) # stuetzvektor of plane
-        normed = coords - mean
-        #print(mean, normed)
+        
+        ########### RESCALED Z AXIS ###########################
+        # This is only important for implementation with the MediaPipe Facial Landmark detector, as it seems to have significant error. 
+        # moved to MP_utils.get_xyz()
+        # Also rescaled y-axis due to aspect ratio
+        #######################################################
 
+        mean = np.mean(coords, axis=0) # centroid of plane
+        normed = coords - mean # remove centroid -> mean of normed is 0
+
+        # get normal vector of best fitting plane
         svd = np.linalg.svd(normed.T)
-        #print(svd)
         left = svd[0]
-        #print(left, left.shape, normed.shape)
-        #print("n:", left[:,-1])
         n = left[:,-1]
          
         # check the direction of n
         l1,l2 = normed[0,:], normed[1,:]
         n_test = np.cross(l1, l2)
         sgn = np.dot(n, n_test)
-        #print(sgn, n, n_test)
         if sgn < 0:
             n = -n
-
 
         if not noplot:
             if ax==None:
@@ -402,18 +411,6 @@ class ELAblink:
                 ax.set_aspect('equal')
             ax.scatter3D(coords[:,0], coords[:,1], coords[:,2])
 
-            # plot plane
-            x, y = np.meshgrid(np.arange(0,1,0.5), np.arange(0,1,0.5))
-            print(x, y)
-            print(n)
-            z = (np.dot(mean, n) - n[0]*x - n[1]*y)/n[2]
-            print(z)
-            #ax.plot_surface(x, y, z)
-            
-            #endn = mean+0.01*n
-            #ax.plot3D([mean[0], endn[0]], [mean[1], endn[1]], [mean[2], endn[2]])
-
-        #print(n)
         n = -n if reverse else n
         return n, mean, ax
 
@@ -431,24 +428,39 @@ class ELAblink:
 
         return np.arccos(np.dot(n_t, n_b))*180/np.pi
 
-    #def annotate_frame(self, frame, ELAs_left, ELAs_right, ELA_corrected, blinks, detection_result):
     def annotate_frame(self, frame, config):
-        #detection_result = config["detection_result"][-1]
         detection_result = config[-1]["detection_result"]
         frame = draw_landmarks_on_image(frame, detection_result)
         # plotting elas and blinks after roughly one second
         #if len(config["ELA_left"]) > 30:
-        if len(config) > 30:
+        if True:#len(config) > 30:
             config = pd.DataFrame(config).to_dict(orient="list")
             rdict = {
-                "ELAs_left": config["ELA_left"],#ELAs_left,
-                "ELAs_right": config["ELA_right"],
-                "blinks": config["blink"],
-                "ELA_corrected": config["ELA_corrected"]
+                "ELA_left": config["ELA_left"],#ELAs_left,
+                "ELA_right": config["ELA_right"],
+                #"blinks": config["blink"],
+                #"ELA_corrected": config["ELA_corrected"]
             }
-            frame = plot_lines(frame, rdict, corner=(10,50), individual_scale={"blinks": 100})
+            frame = plot_lines(frame, rdict, corner=(10,50))#, individual_scale={"blinks": 100})
 
         return frame
+
+    def save_inference(self, path, rdict):
+        with open(path, "w") as f:
+            json.dump({
+                "ELA_raw": list(rdict["ELA_mixed"]),
+                "ELA_corrected": list(rdict["ELA_corrected"]),
+                "ELA_corrected_filtered": list(rdict["ELA_corrected_filtered"]),
+                "facial_angles": list(rdict["facial_angles"]),
+                "face_width": list(rdict["face_width"]),
+                "detected": list(rdict["not_detected"]),
+                "FPS": rdict["fps"],
+                "total_frames": rdict["total_frames"],
+                "detection_ratio": rdict["detection_ratio"]
+            }, f, indent=4)
+        print("Inference result saved to " + str(path))
+
+
 
     #%% Training
     def load_dataset_DMD(self, path, parse=True):
@@ -558,7 +570,7 @@ class ELAblink:
             print("Model saved.")
         return accuracy, f, p, r
 
-
+#%% Old main
 if __name__=="__main__":
     ela = ELAblink()
     #ela.infer_video("./datasets/3.mp4", show=True)

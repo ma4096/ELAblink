@@ -30,11 +30,11 @@ class Openlabel:
         total_frames = self.json["openlabel"]["frame_intervals"][0]["frame_end"]+1 # goes from 0 to the last mentioned value
         print("total frames:", total_frames)
 
-        for i in range(total_frames):
+        for i in range(int(total_frames)):
             
             if cur_state < len(end):
                 #print(cur_state)
-                if i > end[cur_state]:
+                if i >= end[cur_state]:
                     cur_state += 1
                     out.append(False)
                 elif i > start[cur_state]:
@@ -55,11 +55,11 @@ class Openlabel:
         total_frames = self.json["openlabel"]["frame_intervals"][0]["frame_end"]+1 # goes from 0 to the last mentioned value
         print("total frames:", total_frames)
 
-        for i in range(total_frames):
+        for i in range(int(total_frames)):
             
             if cur_state < len(end):
                 #print(cur_state)
-                if i > end[cur_state]:
+                if i >= end[cur_state]:
                     cur_state += 1
                     out.append(False)
                 elif i > start[cur_state]:
@@ -70,17 +70,18 @@ class Openlabel:
                 out.append(False)
         return np.array(out)
 
+    @classmethod
     def _get_bool_from_start_end(self, start, end, total_frames=None):
         if total_frames == None:
             total_frames = end[-1]
 
         out = []
         cur_state = 0 # index of label entries
-        for i in range(total_frames):
+        for i in range(int(total_frames)):
             
             if cur_state < len(end):
                 #print(cur_state)
-                if i > end[cur_state]:
+                if i >= end[cur_state]:
                     cur_state += 1
                     out.append(False)
                 elif i > start[cur_state]:

@@ -3,8 +3,8 @@ from scipy import interpolate
 import matplotlib.pyplot as plt
 from utils_external.math import upsample
 
-class Blink:
-    """ Provides a blink object, which takes an array of ELA values of a single blink event and can perform analysis on top of it like described in Caffer et al (2003) "Experimental evaluation of eye-blink parameters as a drowsiness measure"
+class BlinkOld:
+    """ Provides a blink object, which takes an array of ELA values of a single blink event and can perform analysis on top of it like described in Caffier et al (2003) "Experimental evaluation of eye-blink parameters as a drowsiness measure"
 
     :param np.ndarray elas: array of ELA values (1D)
     :param optional|int window: how many value before and after the detected blink are passen
@@ -17,7 +17,7 @@ class Blink:
 
         times = np.linspace(0, len(elas)/fps, len(elas)) # initial, original times
         tck = interpolate.splrep(times, elas)
-        
+
         self.fps = fps*5
         #step = 1/self.fps
         self.times = np.linspace(0, len(elas)/fps, len(elas)*5)

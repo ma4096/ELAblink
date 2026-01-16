@@ -43,3 +43,68 @@ def metrics_fpr(prediction, groundtruth):
 
     f1 = 2*(precision*recall)/(precision+recall)
     return f1, precision, recall
+
+def metric_detection_rate(prediction, groundtruth, display=False):
+    """Named Detection Accuracy (DA) in the paper.
+    
+    Finds each window with the arrays being true and performs intersection analysis. This metric is defined in the paper. 
+  
+    CURRENTLY BROKEN/FALSE IMPLEMENTED
+    """
+
+    pred_windows = []
+    ground_windows = []
+    
+    cur_val_pred, cur_val_ground = False, False
+    cur_pred, cur_ground = set([]), set([]) # sets
+    for i, val in enumerate(prediction):
+        if val:
+            cur_pred.add(i)
+            cur_val_pred = True
+        elif cur_val_pred and not val:
+            pred_windows.append({"frames": cur_pred, "unions": 0})
+            cur_pred = set([])
+            cur_val_pred = False
+    if cur_val_pred: pred_windows.append({"frames": cur_pred, "unions": 0})
+
+    for i, val in enumerate(groundtruth):
+        if val:
+            cur_ground.add(i)
+            cur_val_ground = True
+        elif cur_val_ground and not val:
+            ground_windows.append({"frames": cur_ground, "unions": 0})
+            cur_ground = set([])
+            cur_val_ground = False
+    if cur_val_ground: ground_windows.append({"frames": cur_ground, "unions": 0})
+
+    TP = 0
+    print("Found " + str(len(pred_windows)) + " detected events and " + str(len(ground_windows)) + " labeled events.")
+    for fd in pred_windows:
+        for fg in ground_windows:
+            #print(fd, fg)
+            if len(set.intersection(fd["frames"], fg["frames"])) != 0:
+                #print(fd, fg)
+                fd["unions"] += 1
+                fg["unions"] += 1
+                TP += 1
+
+    ER = len([1 for x in pred_windows if x["unions"]==0] + [1 for x in ground_windows if x["unions"]==0])
+
+    DR = TP/(TP + ER)
+    if display:
+        print("Detection rate: " + str(DR) + ", with " + str(TP) + " true positives and " + str(ER) + " false positives or false negatives")
+    return DR, {
+        "n_labeled_events": len(ground_windows)
+    }
+
+def metric_iou(list1, list2):
+    # this function is copied from AI (ChatGPT-4o mini)
+    intersection = sum(a and b for a, b in zip(list1, list2))
+    union = sum(a or b for a, b in zip(list1, list2))
+    return intersection / union if union != 0 else 0
+
+def sigmoid(a):
+    return 1/(1+np.exp(-a))
+
+def avg_sigmoid(e1, e2, angle, w=4):
+    return e1*sigmoid(-w*angle) + e2*sigmoid(w*angle)

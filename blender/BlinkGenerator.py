@@ -4,7 +4,7 @@ from scipy import interpolate
 import matplotlib.pyplot as plt
 
 class BlinkGenerator:
-    """ Implements methods to generate a blink from different metrics. Base values for alert and drowsy values (self.s) are from Caffier, Erdmann and Ullsperger (2003): 'Experimental evaluation of eye-blink parameters as a drowsiness measure - ProQuest' """
+    """ Implements methods to generate a blink from different metrics. Base values for alert and drowsy (BlinkGenerator.s) are from Caffier, Erdmann and Ullsperger (2003): 'Experimental evaluation of eye-blink parameters as a drowsiness measure - ProQuest' """
 
     s = {
         "alert": {
@@ -62,6 +62,17 @@ class BlinkGenerator:
         self.rng = np.random.default_rng()
 
     def get_blink_sequence(self, duration, state="alert", noise=True, configdict={}):
+        """Based on some meta information, this generates a random ELA signal sampled from the attributes in Caffier at al. according to the binary drowsiness state
+
+        Args:
+            duration (int): Duration of the signal in seconds
+            state (str, optional): "alert" or "drowsy". Defaults to "alert".
+            noise (bool, optional): Decide if random noise should be added. Defaults to True.
+            configdict (dict, optional): Additional configuration information. Defaults to {}.
+
+        Returns:
+            list, list, dict: a list of timestamps matching the second list of ELA values at these times, and dictionary with additional returns (mostly stats), including position/orientation of the camera and the noise added.
+        """
         self.config_dict = configdict
 
         if "noise" in configdict:
@@ -112,7 +123,7 @@ class BlinkGenerator:
 
         if noise:
             ELAs = ELAs + np.random.normal(0, 5, size=len(ELAs))
-            ELAs = ELAs + np.sum(np.array([[(np.random.rand()*16-8)*np.sin(n*times)] for n in [0.1, 0.3, 0.5, 0.7]]), axis=0).flatten()
+            ELAs = ELAs + np.sum(np.array([[(np.random.rand()*8-4)*np.sin(n*times)] for n in [0.1, 0.3, 0.5, 0.7]]), axis=0).flatten()
 
             # offset of the blink center
             offset = np.sum(np.array([[(np.random.rand()*16-8)*np.sin(n*times)] for n in [0.1, 0.3, 0.5, 0.7]]), axis=0).flatten()
@@ -170,10 +181,19 @@ class BlinkGenerator:
         return times, ELAs, rdict # times in seconds, ELAs in degrees
 
     def get_single_blink(self, state="alert", peak=0):
+        """Generate a single blink from data from Caffier et al.
+
+        Args:
+            state (str, optional): "alert" or "drowsy". Defaults to "alert".
+            peak (float, optional): Minimum ELA value that should be reached in the blink. Defaults to 0.
+
+        Returns:
+            list, list: times and matched ELA values
+        """
         config = self.s[state]
 
         # 0: heuristic ELA approximations
-        base = 75
+        base = 60
         amp = peak - base
 
         # 1. get parameters
