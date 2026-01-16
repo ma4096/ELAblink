@@ -3,7 +3,7 @@ This repository contains all code and extra resources for the paper "Blinking Be
 
 Eyelid angle (ELA) describes the angle between to eyelids of an eye and is used to detect blinks in a video. We also use it to infer the drowsiness state of a person, especially for in-cabin scenarious. As it describes the real angle between two planes, it can easily be used in synthetic data generation.
 
-![Example of ELA inference on synthetic data](https://github.com/ma4096/ELAblink/blob/main/docs/images/demo-synthetic.mp4?raw=true)
+![Example of ELA inference on synthetic data](https://raw.githubusercontent.com/ma4096/ELAblink/main/docs/images/demo-synthetic.gif)
 
 ## Contents
 The code is mostly split into three parts:
