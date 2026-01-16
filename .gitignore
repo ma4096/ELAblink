@@ -10,6 +10,7 @@ a**/benchmarks/*
 **/*_inferences*/*
 *.json
 *.mp4
+!docs/images/demo-synthetic.mp4
 *.csv
 *.pkl
 *.mkv
